@@ -3,6 +3,9 @@ from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 from app.genie import run_genie_turn
 from app.tools import get_menu, list_restaurants
+from fastapi import File, Form, UploadFile
+from fastapi.responses import FileResponse
+from app.voice import synthesize_voice_over, transcribe_audio_placeholder
 
 app = FastAPI(title="Twiggy Genie Core API", version="0.1.0")
 
@@ -34,3 +37,35 @@ def chat(req: ChatRequest) -> dict[str, Any]:
         profile=req.profile,
         language=req.language,
     )
+
+class SpeakRequest(BaseModel):
+    text: str = Field(..., min_length=1)
+    language: str = Field(default="en")
+
+
+@app.post("/voice/speak")
+def voice_speak(req: SpeakRequest) -> FileResponse:
+    audio_path = synthesize_voice_over(text=req.text, language=req.language)
+    return FileResponse(path=audio_path, media_type="audio/wav", filename="genie_reply.wav")
+
+
+@app.post("/voice/chat")
+async def voice_chat(
+    audio: UploadFile = File(...),
+    city: str = Form(default="Bengaluru"),
+    diet: str | None = Form(default=None),
+    language: str | None = Form(default=None),
+) -> dict[str, Any]:
+    try:
+        transcript = transcribe_audio_placeholder(audio.filename or "input.wav")
+    except NotImplementedError as exc:
+        raise HTTPException(status_code=501, detail=str(exc)) from exc
+
+    result = run_genie_turn(
+        text=transcript,
+        profile={"city": city, "diet": diet, "allergens": []},
+        language=language,
+    )
+    result["transcript"] = transcript
+    result["voice_over_path"] = synthesize_voice_over(result["reply"], result["language"])
+    return result
