@@ -6,8 +6,22 @@ from app.tools import get_menu, list_restaurants
 from fastapi import File, Form, UploadFile
 from fastapi.responses import FileResponse
 from app.voice import synthesize_voice_over, transcribe_audio_placeholder
+import logging
+import time
+from fastapi import Request
 
 app = FastAPI(title="Twiggy Genie Core API", version="0.1.0")
+
+logger = logging.getLogger("twiggy.api")
+logging.basicConfig(level=logging.INFO)
+
+@app.middleware("http")
+async def log_requests(request: Request, call_next):
+    start = time.perf_counter()
+    response = await call_next(request)
+    elapsed_ms = (time.perf_counter() - start) * 1000
+    logger.info("%s %s -> %s (%.1f ms)", request.method, request.url.path, response.status_code, elapsed_ms)
+    return response
 
 class ChatRequest(BaseModel):
     text: str = Field(..., min_length=1)
