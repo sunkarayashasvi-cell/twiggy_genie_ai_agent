@@ -9,6 +9,7 @@ app = FastAPI(title="Twiggy Genie Core API", version="0.1.0")
 class ChatRequest(BaseModel):
     text: str = Field(..., min_length=1)
     profile: dict[str, Any] = Field(default_factory=dict)
+    language: str | None = Field(default=None)
 
 @app.get("/health")
 def health() -> dict[str, str]:
@@ -28,4 +29,8 @@ def restaurant_menu(restaurant_id: str) -> dict[str, Any]:
 
 @app.post("/chat")
 def chat(req: ChatRequest) -> dict[str, Any]:
-    return run_genie_turn(text=req.text, profile=req.profile)
+    return run_genie_turn(
+        text=req.text,
+        profile=req.profile,
+        language=req.language,
+    )

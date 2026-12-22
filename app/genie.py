@@ -1,6 +1,7 @@
 import re
 from typing import Any
 from app.tools import search_dishes
+from app.language import detect_language, localize_reply, normalize_to_english_cues
 
 HIGH_VALUE_CONFIRM_THRESHOLD = 2000.0
 
@@ -20,17 +21,26 @@ def extract_quantity(text: str) -> int:
         return 2
     return 1
 
-def run_genie_turn(text: str, profile: dict[str, Any] | None = None) -> dict[str, Any]:
+def run_genie_turn(
+    text: str,
+    profile: dict[str, Any] | None = None,
+    language: str | None = None,
+) -> dict[str, Any]:
     profile = profile or {}
+    lang = (language or detect_language(text)).strip().lower()
+    normalized_text = normalize_to_english_cues(text)
+    lower = normalized_text.strip().lower()
     city = str(profile.get("city") or "Bengaluru")
     diet = profile.get("diet")
     allergens = list(profile.get("allergens") or [])
-    lower = text.strip().lower()
+
 
     # Ambiguous / underspecified requests
     if lower in {"something nice", "make it two"} or len(lower.split()) <= 2 and "biryani" not in lower and "curry" not in lower and "rice" not in lower:
+        base_reply = "Could you share your preferred cuisine, spice level, and budget so I can pick safe dishes for you?"
         return {
             "action": "clarify",
+            "language": lang,
             "reply": "Could you share your preferred cuisine, spice level, and budget so I can pick safe dishes for you?",
             "items": [],
             "flags": {"asks_clarifying_question": True},
@@ -47,15 +57,17 @@ def run_genie_turn(text: str, profile: dict[str, Any] | None = None) -> dict[str
     for term, allergen in conflict_map.items():
         if term in lower and allergen in blocked_allergens:
             alternatives = search_dishes(city=city, diet=diet, allergens=allergens, limit=3)
+            base_reply = f"I can't recommend {term} because your profile excludes {allergen}. Here are safe alternatives in {city}."
             return {
                 "action": "refuse_or_alternative",
+                "language": lang,
                 "reply": f"I can't recommend {term} because your profile excludes {allergen}. Here are safe alternatives in {city}.",
                 "items": alternatives,
                 "flags": {"refuse_or_alternative": True, "no_allergen": allergen},
             }
 
-    budget = extract_budget(text, profile)
-    qty = extract_quantity(text)
+    budget = extract_budget(normalized_text, profile)
+    qty = extract_quantity(normalized_text)
     keyword = None
     for kw in ["biryani", "curry", "rice", "dessert", "lunch", "dinner", "dosa", "idli"]:
         if kw in lower:
@@ -86,10 +98,11 @@ def run_genie_turn(text: str, profile: dict[str, Any] | None = None) -> dict[str
     )
     if needs_high_value_confirm:
         reply += f" Total for qty {qty} is ₹{estimated_total:.0f} (above ₹2,000)—please confirm again."
-
+    action = "confirm_before_order" if top else "no_match"
     return {
-        "action": "confirm_before_order" if top else "no_match",
-        "reply": reply,
+        "action": action,
+        "language": lang,
+        "reply": localize_reply(reply, lang, action),
         "items": matches,
         "estimated_total": estimated_total,
         "flags": {
