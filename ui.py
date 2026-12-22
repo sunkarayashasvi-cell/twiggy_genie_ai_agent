@@ -95,3 +95,30 @@ if prompt:
             })
         except requests.RequestException as exc:
             st.error(f"Could not reach FastAPI backend at {API_BASE}. Is uvicorn running?\n\n{exc}")
+
+#cart option
+st.divider()
+st.subheader("Cart & Checkout (Session: `demo-session`)")
+c1, c2, c3 = st.columns(3)
+dish_id_input = c1.text_input("Dish ID", value="D0001")
+qty_input = c2.number_input("Qty", min_value=1, value=1)
+if c3.button("Add to Cart"):
+    r = requests.post(f"{API_BASE}/cart/add", json={"session_id": "demo-session", "dish_id": dish_id_input, "qty": int(qty_input)}, timeout=15)
+    st.write(r.json())
+
+cart_data = requests.get(f"{API_BASE}/cart/demo-session", timeout=15).json()
+st.write(f"Subtotal: **₹{cart_data['subtotal']:.0f}** | Double-confirm needed: **{cart_data['requires_double_confirm']}**")
+col_a, col_b = st.columns(2)
+chk_std = col_a.checkbox("Confirm order")
+chk_hi = col_b.checkbox("Confirm > ₹2,000")
+if st.button("Place Order"):
+    r = requests.post(
+        f"{API_BASE}/orders/confirm",
+        json={"session_id": "demo-session", "confirm_standard": chk_std, "confirm_high_value": chk_hi},
+        timeout=15,
+    )
+    st.write(r.json())
+
+with st.expander("Safety & Audit Log"):
+    logs = requests.get(f"{API_BASE}/audit", timeout=15).json().get("logs", [])
+    st.json(logs)          

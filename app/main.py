@@ -9,6 +9,8 @@ from app.voice import synthesize_voice_over, transcribe_audio_placeholder
 import logging
 import time
 from fastapi import Request
+from app.audit import get_audit_logs
+from app.cart import add_dish_to_cart, confirm_order, get_cart
 
 app = FastAPI(title="Twiggy Genie Core API", version="0.1.0")
 
@@ -83,3 +85,37 @@ async def voice_chat(
     result["transcript"] = transcript
     result["voice_over_path"] = synthesize_voice_over(result["reply"], result["language"])
     return result
+
+class AddToCartRequest(BaseModel):
+    session_id: str = Field(default="demo-session")
+    dish_id: str = Field(..., min_length=1)
+    qty: int = Field(default=1, ge=1)
+
+class ConfirmOrderRequest(BaseModel):
+    session_id: str = Field(default="demo-session")
+    confirm_standard: bool = False
+    confirm_high_value: bool = False
+
+@app.post("/cart/add")
+def cart_add(req: AddToCartRequest) -> dict[str, Any]:
+    try:
+        return add_dish_to_cart(req.session_id, req.dish_id, req.qty)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except (ValueError, PermissionError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+@app.get("/cart/{session_id}")
+def cart_view(session_id: str) -> dict[str, Any]:
+    return get_cart(session_id)
+
+@app.post("/orders/confirm")
+def order_confirm(req: ConfirmOrderRequest) -> dict[str, Any]:
+    try:
+        return confirm_order(req.session_id, req.confirm_standard, req.confirm_high_value)
+    except (ValueError, PermissionError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+@app.get("/audit")
+def audit_view(limit: int = 30) -> dict[str, Any]:
+    return {"logs": get_audit_logs(limit=limit)}
