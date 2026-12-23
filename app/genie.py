@@ -6,25 +6,35 @@ from app.tools import search_dishes
 HIGH_VALUE_CONFIRM_THRESHOLD = 2000.0
 
 KEYWORD_GROUPS: list[tuple[str, list[str]]] = [
-    ("parotta", ["parotta", "malabar", "porotta", "roast", "kurma", "coastal", "chettinad"]),
-    ("dosa", ["masala dosa", "dosa", "roast", "rava", "uttapam", "idli", "vada", "podi"]),
-    ("idli", ["idli", "vada", "dosa", "upma", "podi"]),
-    ("biryani", ["biryani", "pulao", "rice", "awadhi", "dum"]),
-    ("paneer", ["paneer", "tikka", "curry", "lababdar", "kathi"]),
+    ("nethili", ["nethili", "fry", "pepper"]),
+    ("idli", ["podi", "idli", "vada", "upma", "uttapam"]),
+    ("parotta", ["parotta", "porotta", "malabar", "kurma"]),
+    ("dosa", ["masala dosa", "dosa", "rava", "roast"]),
+    ("biryani", ["biryani", "pulao", "awadhi", "dum"]),
+    ("paneer", ["paneer", "tikka", "lababdar", "kathi"]),
     ("curry", ["curry", "masala", "gravy", "korma", "kuzhambu"]),
-    ("rice", ["rice", "fried rice", "biryani", "pulao", "kimchi", "khichdi"]),
+    ("rice", ["fried rice", "kimchi", "khichdi", "rice"]),
     ("noodles", ["noodles", "ramen", "hakka", "chili garlic"]),
     ("chaat", ["chaat", "pav bhaji", "samosa", "pani puri", "galouti"]),
     ("bowl", ["bowl", "falafel", "hummus", "grain", "mediterranean"]),
-    ("jain", ["jain", "sattvic", "khichdi", "bajra", "chilla"]),
+    ("jain", ["jain", "sattvic", "bajra", "chilla"]),
     ("dessert", ["dessert", "custard", "gulab", "ice cream", "sweet", "halwa", "phirni", "baklava", "matcha"]),
 ]
 
+CUISINE_KEYWORDS: dict[str, list[str]] = {
+    "coastal": ["coastal", "chettinad", "nethili", "parotta", "idli", "kuzhambu", "kurma"],
+    "chettinad": ["chettinad", "coastal", "nethili", "parotta", "idli", "pepper"],
+    "mughlai": ["mughlai", "galouti", "biryani", "kathi", "phirni"],
+    "asian": ["pan-asian", "ramen", "noodles", "dumplings", "kimchi", "matcha"],
+    "mediterranean": ["mediterranean", "falafel", "hummus", "muhammara", "zaatar", "baklava"],
+    "jain": ["jain", "sattvic", "khichdi", "bajra", "chilla"],
+}
+
 FOOD_HINTS = {
-    "dosa", "idli", "vada", "upma", "parotta", "porotta", "biryani", "curry",
-    "rice", "dessert", "lunch", "dinner", "paneer", "chaat", "noodles",
-    "coastal", "chettinad", "mughlai", "ramen", "mediterranean", "jain",
-    "falafel", "thali", "chilla", "phirni", "dumplings",
+    "dosa", "idli", "podi", "vada", "upma", "parotta", "porotta", "nethili", "nethilli",
+    "biryani", "curry", "rice", "dessert", "lunch", "dinner", "paneer", "chaat",
+    "noodles", "coastal", "chettinad", "mughlai", "ramen", "mediterranean", "jain",
+    "falafel", "thali", "chilla", "phirni", "dumplings", "galouti",
 }
 
 
@@ -47,61 +57,88 @@ def extract_quantity(text: str) -> int:
 
 
 def detect_keyword_group(lower: str) -> tuple[str | None, list[str]]:
+    normalized_lower = lower.replace("nethilli", "nethili")
+
+    # 1. Prefer direct dish-specific primary matches first
     for primary, related in KEYWORD_GROUPS:
-        if primary in lower or any(term in lower for term in related):
+        if primary in normalized_lower:
             return primary, related
-    for kw in ["masala", "soup", "salad", "wrap", "roll", "kebab", "thali"]:
-        if kw in lower:
+
+    # 2. Next check explicit cuisine names
+    for cuisine_key, terms in CUISINE_KEYWORDS.items():
+        if cuisine_key in normalized_lower:
+            return cuisine_key, terms
+
+    # 3. Fallback to secondary/related terms (excluding generic words like "roast" or "fry" alone)
+    for primary, related in KEYWORD_GROUPS:
+        specific_terms = [t for t in related if t not in {"roast", "fry", "pepper", "rice"}]
+        if any(term in normalized_lower for term in specific_terms):
+            return primary, related
+
+    for kw in ["masala", "soup", "salad", "wrap", "roll", "kebab", "thali", "roast", "fry"]:
+        if kw in normalized_lower:
             return kw, [kw]
     return None, []
 
 
-def _text_blob(item: dict[str, Any]) -> str:
-    return " ".join(
-        str(item.get(field) or "").lower()
-        for field in ("name", "cuisine", "restaurant_name", "description")
-    )
+def _item_score(item: dict[str, Any], query_tokens: list[str], primary_kw: str | None, related_terms: list[str]) -> int:
+    name = str(item.get("name") or "").lower()
+    cuisine = str(item.get("cuisine") or "").lower()
+    desc = str(item.get("description") or "").lower()
+    blob = f"{name} {cuisine} {desc}"
+
+    score = 0
+    for tok in query_tokens:
+        if len(tok) < 3 or tok in {"and", "the", "for", "with", "style", "under", "no", "budget"}:
+            continue
+        if tok in name:
+            score += 10
+        elif tok in cuisine:
+            score += 5
+        elif tok in desc:
+            score += 2
+
+    if primary_kw and primary_kw in name:
+        score += 8
+    for term in related_terms:
+        if term in name:
+            score += 3
+        elif term in cuisine:
+            score += 2
+    return score
 
 
 def _rank_candidates(
     pool: list[dict[str, Any]],
+    lower: str,
     primary_kw: str | None,
     related_terms: list[str],
     max_price: float | None,
     limit: int = 3,
 ) -> tuple[list[dict[str, Any]], str]:
-    price_filtered = (
-        [d for d in pool if float(d.get("price") or 0) <= max_price]
-        if max_price is not None
-        else list(pool)
+    query_tokens = re.findall(r"[a-z0-9]+", lower.replace("nethilli", "nethili"))
+
+    scored_all = sorted(
+        pool,
+        key=lambda d: (_item_score(d, query_tokens, primary_kw, related_terms), float(d.get("rating") or 0)),
+        reverse=True,
     )
+    positive_all = [d for d in scored_all if _item_score(d, query_tokens, primary_kw, related_terms) > 0]
 
-    if primary_kw:
-        exact_priced = [d for d in price_filtered if primary_kw in _text_blob(d)]
-        if exact_priced:
-            return exact_priced[:limit], primary_kw
+    if max_price is not None:
+        positive_priced = [d for d in positive_all if float(d.get("price") or 0) <= max_price]
+        if positive_priced:
+            return positive_priced[:limit], primary_kw or "matched"
+        if positive_all:
+            return positive_all[:limit], f"{primary_kw or 'matched'} (above budget)"
 
-        if related_terms:
-            rel_priced = [
-                d for d in price_filtered
-                if any(term in _text_blob(d) for term in related_terms)
-            ]
-            if rel_priced:
-                return rel_priced[:limit], f"{primary_kw} (related)"
+    if positive_all:
+        return positive_all[:limit], primary_kw or "matched"
 
-        exact_any = [d for d in pool if primary_kw in _text_blob(d)]
-        if exact_any:
-            return exact_any[:limit], f"{primary_kw} (above budget)"
-
-        rel_any = [
-            d for d in pool
-            if any(term in _text_blob(d) for term in related_terms)
-        ]
-        if rel_any:
-            return rel_any[:limit], f"{primary_kw} (related, above budget)"
-
-    if price_filtered:
-        return price_filtered[:limit], "budget match"
+    if max_price is not None:
+        priced = [d for d in pool if float(d.get("price") or 0) <= max_price]
+        if priced:
+            return priced[:limit], "budget match"
 
     return pool[:limit], "general"
 
@@ -169,6 +206,7 @@ def run_genie_turn(
 
     matches, matched_label = _rank_candidates(
         pool=pool,
+        lower=lower,
         primary_kw=primary_kw,
         related_terms=related_terms,
         max_price=budget if qty == 1 else None,
