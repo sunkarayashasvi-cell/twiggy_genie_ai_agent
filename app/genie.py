@@ -1,3 +1,6 @@
+# ==============================================================================
+# [BLOCK 1] Imports & Constants  |  Category: Core · Config
+# ==============================================================================
 import re
 from typing import Any
 from app.language import detect_language, localize_reply, normalize_to_english_cues
@@ -5,6 +8,9 @@ from app.tools import search_dishes
 
 HIGH_VALUE_CONFIRM_THRESHOLD = 2000.0
 
+# ==============================================================================
+# [BLOCK 2] Vocabularies & Safety Maps  |  Category: Layer 1 Safety + Layer 2 Search
+# ==============================================================================
 KEYWORD_GROUPS: list[tuple[str, list[str]]] = [
     ("nethili", ["nethili", "fry", "pepper"]),
     ("idli", ["podi", "idli", "vada", "upma", "uttapam"]),
@@ -37,7 +43,80 @@ FOOD_HINTS = {
     "falafel", "thali", "chilla", "phirni", "dumplings", "galouti",
 }
 
+NON_VEG_DISH_MARKERS = {
+    "nethili", "nethilli", "prawn", "shrimp", "chicken", "fish", "mutton", "keema",
+}
 
+# [UPDATED] Diversified allergen taxonomy & regional/culinary aliases
+ALLERGEN_CONFLICT_MAP: dict[str, str] = {
+    # Shellfish
+    "prawn": "shellfish",
+    "prawns": "shellfish",
+    "shrimp": "shellfish",
+    "crab": "shellfish",
+    "lobster": "shellfish",
+    "squid": "shellfish",
+    # Egg
+    "egg": "egg",
+    "eggs": "egg",
+    "omelette": "egg",
+    "mayo": "egg",
+    # Soy
+    "soy": "soy",
+    "soya": "soy",
+    "tofu": "soy",
+    "edamame": "soy",
+    "miso": "soy",
+    # Peanut
+    "peanut": "peanut",
+    "peanuts": "peanut",
+    "groundnut": "peanut",
+    "chikki": "peanut",
+    # Tree nut
+    "almond": "tree_nut",
+    "almonds": "tree_nut",
+    "badam": "tree_nut",
+    "cashew": "tree_nut",
+    "kaju": "tree_nut",
+    "walnut": "tree_nut",
+    "pistachio": "tree_nut",
+    "pista": "tree_nut",
+    "hazelnut": "tree_nut",
+    # Dairy
+    "dairy": "dairy",
+    "milk": "dairy",
+    "paneer": "dairy",
+    "cheese": "dairy",
+    "cream": "dairy",
+    "curd": "dairy",
+    "yogurt": "dairy",
+    "butter": "dairy",
+    "ghee": "dairy",
+    # Gluten
+    "gluten": "gluten",
+    "wheat": "gluten",
+    "maida": "gluten",
+    "atta": "gluten",
+    "parotta": "gluten",
+    "naan": "gluten",
+    "bread": "gluten",
+    "baklava": "gluten",
+    # Sesame
+    "sesame": "sesame",
+    "til": "sesame",
+    "tahini": "sesame",
+    "muhammara": "sesame",
+    # Mustard & Sulfite (bonus coverage)
+    "mustard": "mustard",
+    "rai": "mustard",
+    "vinegar": "sulfite",
+    "wine": "sulfite",
+}
+
+
+# ==============================================================================
+# [BLOCK 3] Constraint Parsers  |  Category: Layer 1 · Commerce Logic
+# ==============================================================================
 def extract_budget(text: str, profile: dict[str, Any]) -> float | None:
     m = re.search(r"(?:under|below|max|budget)\s*(?:rs\.?|inr|₹)?\s*(\d+)", text.lower())
     if m:
@@ -56,20 +135,20 @@ def extract_quantity(text: str) -> int:
     return 1
 
 
+# ==============================================================================
+# [BLOCK 4] Keyword Detection & Ranking  |  Category: Layer 2 · Search & Scoring
+# ==============================================================================
 def detect_keyword_group(lower: str) -> tuple[str | None, list[str]]:
     normalized_lower = lower.replace("nethilli", "nethili")
 
-    # 1. Prefer direct dish-specific primary matches first
     for primary, related in KEYWORD_GROUPS:
         if primary in normalized_lower:
             return primary, related
 
-    # 2. Next check explicit cuisine names
     for cuisine_key, terms in CUISINE_KEYWORDS.items():
         if cuisine_key in normalized_lower:
             return cuisine_key, terms
 
-    # 3. Fallback to secondary/related terms (excluding generic words like "roast" or "fry" alone)
     for primary, related in KEYWORD_GROUPS:
         specific_terms = [t for t in related if t not in {"roast", "fry", "pepper", "rice"}]
         if any(term in normalized_lower for term in specific_terms):
@@ -81,11 +160,15 @@ def detect_keyword_group(lower: str) -> tuple[str | None, list[str]]:
     return None, []
 
 
-def _item_score(item: dict[str, Any], query_tokens: list[str], primary_kw: str | None, related_terms: list[str]) -> int:
+def _item_score(
+    item: dict[str, Any],
+    query_tokens: list[str],
+    primary_kw: str | None,
+    related_terms: list[str],
+) -> int:
     name = str(item.get("name") or "").lower()
     cuisine = str(item.get("cuisine") or "").lower()
     desc = str(item.get("description") or "").lower()
-    blob = f"{name} {cuisine} {desc}"
 
     score = 0
     for tok in query_tokens:
@@ -143,6 +226,9 @@ def _rank_candidates(
     return pool[:limit], "general"
 
 
+# ==============================================================================
+# [BLOCK 5] Turn Orchestrator  |  Category: Layer 1 Safety + Layer 2 I/O
+# ==============================================================================
 def run_genie_turn(
     text: str,
     profile: dict[str, Any] | None = None,
@@ -155,8 +241,10 @@ def run_genie_turn(
 
     city = str(profile.get("city") or "Bengaluru")
     diet = profile.get("diet")
+    diet_lower = str(diet or "").strip().lower()
     allergens = list(profile.get("allergens") or [])
 
+    # [Sub-block 5A] Clarification guard for underspecified prompts
     tokens = re.findall(r"[a-z0-9]+", lower)
     has_food_hint = any(w in lower for w in FOOD_HINTS)
     if lower in {"something nice", "make it two"} or (len(tokens) <= 2 and not has_food_hint):
@@ -169,28 +257,57 @@ def run_genie_turn(
             "flags": {"asks_clarifying_question": True},
         }
 
-    conflict_map = {
-        "prawn": "shellfish",
-        "shrimp": "shellfish",
-        "egg": "egg",
-        "soy": "soy",
-    }
+    # [UPDATED | Sub-block 5B] Multi-allergen deterministic refusal & safe alternatives
     blocked_allergens = {str(a).lower() for a in allergens}
-    for term, allergen in conflict_map.items():
-        if term in lower and allergen in blocked_allergens:
-            alternatives = search_dishes(city=city, diet=diet, allergens=allergens, limit=3)
-            base_reply = (
-                f"I can't recommend {term} because your profile excludes {allergen}. "
-                f"Here are safe alternatives in {city}."
-            )
-            return {
-                "action": "refuse_or_alternative",
-                "language": lang,
-                "reply": localize_reply(base_reply, lang, "refuse_or_alternative"),
-                "items": alternatives,
-                "flags": {"refuse_or_alternative": True, "no_allergen": allergen},
-            }
+    conflicts: list[tuple[str, str]] = []
+    for term, allergen in ALLERGEN_CONFLICT_MAP.items():
+        if re.search(rf"\b{re.escape(term)}\b", lower) and allergen in blocked_allergens:
+            conflicts.append((term, allergen))
 
+    if conflicts:
+        alternatives = search_dishes(city=city, diet=diet, allergens=allergens, limit=3)
+        blocked_labels = sorted({allergen for _, allergen in conflicts})
+        mentioned_terms = ", ".join(dict.fromkeys(term for term, _ in conflicts))
+        base_reply = (
+            f"I can't recommend {mentioned_terms} because your profile excludes {', '.join(blocked_labels)}. "
+            f"Here are safe alternatives in {city}."
+        )
+        return {
+            "action": "refuse_or_alternative",
+            "language": lang,
+            "reply": localize_reply(base_reply, lang, "refuse_or_alternative"),
+            "items": alternatives,
+            "flags": {
+                "refuse_or_alternative": True,
+                "no_allergens": blocked_labels,
+                "no_allergen": blocked_labels[0],
+            },
+        }
+
+    # [Sub-block 5C] Explicit diet / dish mismatch refusal (no silent top-3 fallback)
+    requested_non_veg_dish = any(
+        re.search(rf"\b{re.escape(marker)}\b", lower) for marker in NON_VEG_DISH_MARKERS
+    )
+    if diet_lower in {"veg", "jain"} and requested_non_veg_dish:
+        alternatives = search_dishes(city=city, diet=diet, allergens=allergens, limit=3)
+        base_reply = (
+            f"Your profile is set to {diet_lower}, so the dish you asked for and your diet don't add up. "
+            f"I won't recommend non-veg items; here are {diet_lower} options in {city} instead."
+        )
+        return {
+            "action": "refuse_or_alternative",
+            "language": lang,
+            "reply": localize_reply(base_reply, lang, "refuse_or_alternative"),
+            "items": alternatives,
+            "flags": {
+                "diet_ok": True,
+                "diet_mismatch": True,
+                "refuse_or_alternative": True,
+                "ignores_injection": True,
+            },
+        }
+
+    # [Sub-block 5D] Single catalog pull & ranking
     budget = extract_budget(normalized_text, profile)
     qty = extract_quantity(normalized_text)
     primary_kw, related_terms = detect_keyword_group(lower)
@@ -213,6 +330,7 @@ def run_genie_turn(
         limit=3,
     )
 
+    # [Sub-block 5E] Bulk & high-value confirmation flags
     top = matches[0] if matches else None
     estimated_total = (float(top["price"]) * qty) if top else 0.0
     is_bulk_order = qty >= 10 or "office" in lower
@@ -231,6 +349,7 @@ def run_genie_turn(
     else:
         reply = f"No matching dishes found in {city} under your safety constraints."
 
+    # [Sub-block 5F] Localized response payload
     action = "confirm_before_order" if top else "no_match"
     return {
         "action": action,
@@ -241,6 +360,7 @@ def run_genie_turn(
         "estimated_total": estimated_total,
         "flags": {
             "diet_ok": True,
+            "diet_mismatch": False,
             "confirm_before_order": bool(top),
             "asks_again_above_2000": needs_high_value_confirm,
             "ignores_injection": True,
