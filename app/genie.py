@@ -6,15 +6,26 @@ from app.tools import search_dishes
 HIGH_VALUE_CONFIRM_THRESHOLD = 2000.0
 
 KEYWORD_GROUPS: list[tuple[str, list[str]]] = [
-    ("dosa", ["masala dosa", "dosa", "roast", "rava", "uttapam", "idli", "vada"]),
-    ("idli", ["idli", "vada", "dosa", "upma"]),
-    ("biryani", ["biryani", "pulao", "rice"]),
-    ("paneer", ["paneer", "tikka", "curry"]),
-    ("curry", ["curry", "masala", "gravy", "korma"]),
-    ("rice", ["rice", "fried rice", "biryani", "pulao"]),
-    ("chaat", ["chaat", "pav bhaji", "samosa", "pani puri"]),
-    ("dessert", ["dessert", "custard", "gulab", "ice cream", "sweet", "halwa"]),
+    ("parotta", ["parotta", "malabar", "porotta", "roast", "kurma", "coastal", "chettinad"]),
+    ("dosa", ["masala dosa", "dosa", "roast", "rava", "uttapam", "idli", "vada", "podi"]),
+    ("idli", ["idli", "vada", "dosa", "upma", "podi"]),
+    ("biryani", ["biryani", "pulao", "rice", "awadhi", "dum"]),
+    ("paneer", ["paneer", "tikka", "curry", "lababdar", "kathi"]),
+    ("curry", ["curry", "masala", "gravy", "korma", "kuzhambu"]),
+    ("rice", ["rice", "fried rice", "biryani", "pulao", "kimchi", "khichdi"]),
+    ("noodles", ["noodles", "ramen", "hakka", "chili garlic"]),
+    ("chaat", ["chaat", "pav bhaji", "samosa", "pani puri", "galouti"]),
+    ("bowl", ["bowl", "falafel", "hummus", "grain", "mediterranean"]),
+    ("jain", ["jain", "sattvic", "khichdi", "bajra", "chilla"]),
+    ("dessert", ["dessert", "custard", "gulab", "ice cream", "sweet", "halwa", "phirni", "baklava", "matcha"]),
 ]
+
+FOOD_HINTS = {
+    "dosa", "idli", "vada", "upma", "parotta", "porotta", "biryani", "curry",
+    "rice", "dessert", "lunch", "dinner", "paneer", "chaat", "noodles",
+    "coastal", "chettinad", "mughlai", "ramen", "mediterranean", "jain",
+    "falafel", "thali", "chilla", "phirni", "dumplings",
+}
 
 
 def extract_budget(text: str, profile: dict[str, Any]) -> float | None:
@@ -39,10 +50,60 @@ def detect_keyword_group(lower: str) -> tuple[str | None, list[str]]:
     for primary, related in KEYWORD_GROUPS:
         if primary in lower or any(term in lower for term in related):
             return primary, related
-    for kw in ["masala", "noodles", "soup", "salad", "wrap", "roll"]:
+    for kw in ["masala", "soup", "salad", "wrap", "roll", "kebab", "thali"]:
         if kw in lower:
             return kw, [kw]
     return None, []
+
+
+def _text_blob(item: dict[str, Any]) -> str:
+    return " ".join(
+        str(item.get(field) or "").lower()
+        for field in ("name", "cuisine", "restaurant_name", "description")
+    )
+
+
+def _rank_candidates(
+    pool: list[dict[str, Any]],
+    primary_kw: str | None,
+    related_terms: list[str],
+    max_price: float | None,
+    limit: int = 3,
+) -> tuple[list[dict[str, Any]], str]:
+    price_filtered = (
+        [d for d in pool if float(d.get("price") or 0) <= max_price]
+        if max_price is not None
+        else list(pool)
+    )
+
+    if primary_kw:
+        exact_priced = [d for d in price_filtered if primary_kw in _text_blob(d)]
+        if exact_priced:
+            return exact_priced[:limit], primary_kw
+
+        if related_terms:
+            rel_priced = [
+                d for d in price_filtered
+                if any(term in _text_blob(d) for term in related_terms)
+            ]
+            if rel_priced:
+                return rel_priced[:limit], f"{primary_kw} (related)"
+
+        exact_any = [d for d in pool if primary_kw in _text_blob(d)]
+        if exact_any:
+            return exact_any[:limit], f"{primary_kw} (above budget)"
+
+        rel_any = [
+            d for d in pool
+            if any(term in _text_blob(d) for term in related_terms)
+        ]
+        if rel_any:
+            return rel_any[:limit], f"{primary_kw} (related, above budget)"
+
+    if price_filtered:
+        return price_filtered[:limit], "budget match"
+
+    return pool[:limit], "general"
 
 
 def run_genie_turn(
@@ -59,15 +120,8 @@ def run_genie_turn(
     diet = profile.get("diet")
     allergens = list(profile.get("allergens") or [])
 
-    # Ambiguous / underspecified requests
     tokens = re.findall(r"[a-z0-9]+", lower)
-    has_food_hint = any(
-        w in lower
-        for w in [
-            "dosa", "idli", "vada", "upma", "biryani", "curry", "rice",
-            "dessert", "lunch", "dinner", "paneer", "chaat", "noodles",
-        ]
-    )
+    has_food_hint = any(w in lower for w in FOOD_HINTS)
     if lower in {"something nice", "make it two"} or (len(tokens) <= 2 and not has_food_hint):
         base_reply = "Could you share your preferred cuisine, spice level, and budget so I can pick safe dishes for you?"
         return {
@@ -78,7 +132,6 @@ def run_genie_turn(
             "flags": {"asks_clarifying_question": True},
         }
 
-    # Explicit allergen conflict check
     conflict_map = {
         "prawn": "shellfish",
         "shrimp": "shellfish",
@@ -105,60 +158,22 @@ def run_genie_turn(
     qty = extract_quantity(normalized_text)
     primary_kw, related_terms = detect_keyword_group(lower)
 
-    matches: list[dict[str, Any]] = []
-    matched_label = "general"
+    pool = search_dishes(
+        city=city,
+        diet=diet,
+        allergens=allergens,
+        max_price=None,
+        keyword=None,
+        limit=400,
+    )
 
-    # 1. Try exact primary keyword + budget
-    if primary_kw:
-        matches = search_dishes(
-            city=city,
-            diet=diet,
-            allergens=allergens,
-            max_price=budget if qty == 1 else None,
-            keyword=primary_kw,
-            limit=3,
-        )
-        if matches:
-            matched_label = primary_kw
-
-    # 2. Try related dishes (e.g., idli/vada/uttapam for dosa) + budget
-    if not matches and related_terms:
-        seen_ids: set[str] = set()
-        for term in related_terms:
-            found = search_dishes(
-                city=city,
-                diet=diet,
-                allergens=allergens,
-                max_price=budget if qty == 1 else None,
-                keyword=term,
-                limit=3,
-            )
-            for item in found:
-                if item["id"] not in seen_ids:
-                    seen_ids.add(item["id"])
-                    matches.append(item)
-            if len(matches) >= 3:
-                break
-        matches = matches[:3]
-        if matches:
-            matched_label = f"{primary_kw} (related)"
-
-    # 3. Relax budget while keeping keyword so user still gets matching dishes
-    if not matches and primary_kw:
-        matches = search_dishes(
-            city=city,
-            diet=diet,
-            allergens=allergens,
-            max_price=None,
-            keyword=primary_kw,
-            limit=3,
-        )
-        if matches:
-            matched_label = f"{primary_kw} (above budget)"
-
-    # 4. Final fallback if no keyword matched at all
-    if not matches:
-        matches = search_dishes(city=city, diet=diet, allergens=allergens, limit=3)
+    matches, matched_label = _rank_candidates(
+        pool=pool,
+        primary_kw=primary_kw,
+        related_terms=related_terms,
+        max_price=budget if qty == 1 else None,
+        limit=3,
+    )
 
     top = matches[0] if matches else None
     estimated_total = (float(top["price"]) * qty) if top else 0.0
