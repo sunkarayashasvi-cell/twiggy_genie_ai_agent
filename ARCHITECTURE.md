@@ -10,6 +10,7 @@
                                  v
                        [Supabase Postgres]
                  (restaurants, dishes, eval_intents)
+```
 
 ## Data Model
 - `restaurants` (`R001–R120`): id, name, city, cuisine, description, lat, lng, rating, open_hours, is_open, price_band.
