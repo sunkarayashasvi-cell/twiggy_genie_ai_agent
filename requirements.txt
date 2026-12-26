@@ -10,7 +10,6 @@ cffi==2.1.1
 charset-normalizer==3.5.3
 click==8.5.1
 colorama==0.4.6
-comtypes==1.5.0
 cryptography==51.0.1
 ctranslate2==4.9.4
 deprecation==2.1.0
@@ -51,7 +50,6 @@ pydantic==2.14.4
 pydantic_core==2.50.5
 pydeck==0.9.4
 PyJWT==2.15.1
-pypiwin32==223
 python-dateutil==4.0.0
 python-dotenv==1.2.4
 python-multipart==0.0.37
