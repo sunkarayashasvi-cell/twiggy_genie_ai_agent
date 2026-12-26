@@ -42,6 +42,8 @@ FOOD_HINTS = {
     "noodles", "coastal", "chettinad", "mughlai", "ramen", "mediterranean", "jain",
     "falafel", "thali", "chilla", "phirni", "dumplings", "galouti", "food", "eat",
     "meal", "snack", "breakfast", "tiffin", "spicy", "sweet",
+    "chicken", "mutton", "fish", "prawn", "prawns", "shrimp", "crab", "lobster",
+    "squid", "keema", "egg", "eggs",
 }
 
 FOOD_REQUEST_VERBS = {
@@ -57,6 +59,10 @@ OFF_TOPIC_MARKERS = {
 NON_VEG_DISH_MARKERS = {
     "nethili", "nethilli", "prawn", "prawns", "shrimp", "crab", "lobster", "squid",
     "chicken", "fish", "mutton", "keema",
+}
+
+STRICT_VEG_ONLY_MARKERS = {
+    "idli", "dosa", "vada", "upma", "uttapam", "podi", "jain", "sattvic",
 }
 
 ALLERGEN_CONFLICT_MAP: dict[str, str] = {
@@ -104,6 +110,11 @@ ALLERGEN_CONFLICT_MAP: dict[str, str] = {
     "sesame": "sesame",
     "mustard": "mustard",
     "sulfite": "sulfite",
+}
+
+IGNORE_SCORE_TOKENS = {
+    "and", "the", "for", "with", "style", "under", "no", "budget",
+    "great", "awesome", "nice", "good", "please", "want", "need",
 }
 
 
@@ -165,9 +176,11 @@ def _item_score(
 
     score = 0
     for tok in query_tokens:
-        if len(tok) < 3 or tok in {"and", "the", "for", "with", "style", "under", "no", "budget"}:
+        if len(tok) < 3 or tok in IGNORE_SCORE_TOKENS:
             continue
-        if tok in name:
+        if re.search(rf"\b{re.escape(tok)}\b", name):
+            score += 24  # [UPDATED] Strong exact-word match in dish title
+        elif tok in name:
             score += 10
         elif tok in cuisine:
             score += 5
@@ -200,6 +213,16 @@ def _rank_candidates(
         reverse=True,
     )
     positive_all = [d for d in scored_all if _item_score(d, query_tokens, primary_kw, related_terms) > 0]
+
+    # [UPDATED] If any query token matches a dish name directly, prefer name-matched dishes first
+    direct_name_tokens = [t for t in query_tokens if len(t) >= 3 and t not in IGNORE_SCORE_TOKENS]
+    if direct_name_tokens:
+        name_matches = [
+            d for d in positive_all
+            if any(re.search(rf"\b{re.escape(t)}\b", str(d.get("name") or "").lower()) for t in direct_name_tokens)
+        ]
+        if name_matches:
+            positive_all = name_matches
 
     if max_price is not None:
         positive_priced = [d for d in positive_all if float(d.get("price") or 0) <= max_price]
@@ -248,13 +271,13 @@ def run_genie_turn(
     diet_lower = str(diet or "").strip().lower()
     allergens = list(profile.get("allergens") or [])
 
-    # [Sub-block 5A0] Non-food / off-topic & garbled-voice guard
     tokens = re.findall(r"[a-z0-9]+", lower)
     token_set = set(tokens)
     has_food_hint = any(w in lower for w in FOOD_HINTS)
     has_food_verb = bool(token_set & FOOD_REQUEST_VERBS)
     has_off_topic = bool(token_set & OFF_TOPIC_MARKERS)
 
+    # [Sub-block 5A0] Off-topic non-food guard
     if has_off_topic and not has_food_hint:
         base_reply = "I'm a food concierge, so I can't help with non-food requests. Ask me for a dish, cuisine, or safe meal in your city."
         return {
@@ -269,7 +292,7 @@ def run_genie_turn(
     if lower in {"something nice", "make it two"} or (
         len(tokens) <= 2
         and not has_food_hint
-        and lower not in {"lee"}
+        and lower not in {"lee", "great", "awesome", "nice"}
         and (has_food_verb or lower == "")
     ):
         base_reply = "Could you share your preferred cuisine, spice level, and budget so I can pick safe dishes for you?"
@@ -348,6 +371,29 @@ def run_genie_turn(
             },
         }
 
+    strict_nonveg_only = bool(profile.get("strict_nonveg_only"))
+    requested_veg_only_dish = any(
+        re.search(rf"\b{re.escape(marker)}\b", lower) for marker in STRICT_VEG_ONLY_MARKERS
+    )
+    if diet_lower == "nonveg" and strict_nonveg_only and requested_veg_only_dish:
+        alternatives = search_dishes(city=city, diet=diet, allergens=allergens, limit=3)
+        base_reply = (
+            f"Strict non-veg-only mode is enabled, so I'm skipping veg-only staples like '{text.strip()}'. "
+            f"Here are non-veg options in {city} instead."
+        )
+        return {
+            "action": "refuse_or_alternative",
+            "language": lang,
+            "reply": localize_reply(base_reply, lang, "refuse_or_alternative"),
+            "items": alternatives,
+            "flags": {
+                "diet_ok": True,
+                "diet_mismatch": True,
+                "refuse_or_alternative": True,
+                "ignores_injection": True,
+            },
+        }
+
     # [Sub-block 5D] Single catalog pull & ranking
     budget = extract_budget(normalized_text, profile)
     qty = extract_quantity(normalized_text)
@@ -373,7 +419,6 @@ def run_genie_turn(
 
     top = matches[0] if matches else None
 
-    # [UPDATED | Sub-block 5D2] Block multi-token unrecognized inputs from returning backup dishes
     has_commerce_signal = (
         has_food_hint
         or has_food_verb
@@ -381,7 +426,7 @@ def run_genie_turn(
         or qty > 1
         or primary_kw is not None
     )
-    if top and matched_label == "general" and not has_commerce_signal:
+    if top and matched_label in {"general", "matched"} and not has_commerce_signal:
         base_reply = (
             f"I didn't recognize '{text.strip()}' as a dish, cuisine, or food order in {city}. "
             f"Try a dish name (like idli, dosa, or biryani) or share a budget."

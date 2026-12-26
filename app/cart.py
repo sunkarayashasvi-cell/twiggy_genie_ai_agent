@@ -57,6 +57,26 @@ def add_dish_to_cart(session_id: str, dish_id: str, qty: int = 1) -> dict[str, A
         "requires_double_confirm": subtotal > HIGH_VALUE_THRESHOLD,
     }
 
+def update_cart_item_qty(session_id: str, dish_id: str, delta: int) -> dict[str, Any]:
+    cart = _get_or_create_cart(session_id)
+    for idx, item in enumerate(cart["items"]):
+        if item["dish_id"] == dish_id:
+            new_qty = item["qty"] + delta
+            if new_qty <= 0:
+                cart["items"].pop(idx)
+                record_audit("cart_item_removed", session_id, f"Removed {dish_id} from cart.")
+            else:
+                item["qty"] = new_qty
+            break
+
+    subtotal = sum(i["unit_price"] * i["qty"] for i in cart["items"])
+    return {
+        "session_id": session_id,
+        "items": cart["items"],
+        "subtotal": subtotal,
+        "requires_double_confirm": subtotal > HIGH_VALUE_THRESHOLD,
+    }
+
 def get_cart(session_id: str) -> dict[str, Any]:
     cart = _get_or_create_cart(session_id)
     subtotal = sum(i["unit_price"] * i["qty"] for i in cart["items"])
