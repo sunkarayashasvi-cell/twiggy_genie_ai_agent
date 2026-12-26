@@ -6,8 +6,22 @@ import html
 import requests
 import streamlit as st
 import streamlit.components.v1 as components
+import os
 
-API_BASE = "http://127.0.0.1:8000"
+
+def _get_api_base() -> str:
+    env_url = os.getenv("BACKEND_URL", "").strip()
+    if env_url:
+        return env_url.rstrip("/")
+    try:
+        secret_url = str(st.secrets.get("BACKEND_URL", "")).strip()
+        if secret_url:
+            return secret_url.rstrip("/")
+    except Exception:
+        pass
+    return "http://127.0.0.1:8000"
+
+API_BASE = _get_api_base()
 SESSION_ID = "demo-session"
 
 st.set_page_config(page_title="TWIGGY · Genie AI", page_icon="🪄", layout="wide")
