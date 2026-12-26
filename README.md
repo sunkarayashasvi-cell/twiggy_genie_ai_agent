@@ -38,32 +38,32 @@ streamlit run ui.py
 
 ## Environment Variables (.env.example)
 
--SUPABASE_URL — Supabase project URL
+- SUPABASE_URL — Supabase project URL
 
--SUPABASE_KEY — Publishable/anon key for non-privileged reads
+- SUPABASE_KEY — Publishable/anon key for non-privileged reads
 
--SUPABASE_SECRET_KEY — Server-only key (never expose in frontend code)
+- SUPABASE_SECRET_KEY — Server-only key (never expose in frontend code)
 
--BACKEND_URL — API base URL for ui.py (defaults to http://127.0.0.1:8000)
+- BACKEND_URL — API base URL for ui.py (defaults to http://127.0.0.1:8000)
 
--APP_ENV — Environment name (dev / prod)
+- APP_ENV — Environment name (dev / prod)
 
 ## Test Logins / Profiles
 
--No authentication login wall is required. Reviewers can test directly via profile parameters (city, diet, allergens, optional budget, and strict_nonveg_only) in the UI or API requests.
+- No authentication login wall is required. Reviewers can test directly via profile parameters (city, diet, allergens, optional budget, and strict_nonveg_only) in the UI or API requests.
 
 ## Feature Status & Known Limitations
 
--Completed: Supabase schema & ingestion (R001–R120, D0001–D3000, 40 eval_intents), deterministic diet/allergen/closed-restaurant guards, prompt-injection sanitization, exact-name dish ranking, ₹2,000 confirmation gate, 30/30 eval baseline, and voice STT/TTS seam with fallback.
+- Completed: Supabase schema & ingestion (R001–R120, D0001–D3000, 40 eval_intents), deterministic diet/allergen/closed-restaurant guards, prompt-injection sanitization, exact-name dish ranking, ₹2,000 confirmation gate, 30/30 eval baseline, and voice STT/TTS seam with fallback.
 
--Limitations / Trade-Offs: Carts, orders, and audit logs are in-memory (reset on restart); cloud Linux STT/TTS may require fallback transcripts; qty >= 10 or "office" triggers extra confirmation alongside ₹2,000.
+- Limitations / Trade-Offs: Carts, orders, and audit logs are in-memory (reset on restart); cloud Linux STT/TTS may require fallback transcripts; qty >= 10 or "office" triggers extra confirmation alongside ₹2,000.
 
 ## Verification
 
-python -m scripts.run_eval
-python -m scripts.smoke_all
+- python -m scripts.run_eval
+- python -m scripts.smoke_all
 
 
 ## AI Usage Log
 
--Used AI assistance for scaffolding, guardrail/ranking reviews, and documentation; all changes were manually verified against scripts.run_eval (30/30) and scripts.smoke_all.
+- Used AI assistance for scaffolding, guardrail/ranking reviews, and documentation; all changes were manually verified against scripts.run_eval (30/30) and scripts.smoke_all.
